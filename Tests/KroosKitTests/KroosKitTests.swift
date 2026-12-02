@@ -1,0 +1,83 @@
+import XCTest
+@testable import KroosKit
+
+final class MockProtocol: URLProtocol {
+    nonisolated(unsafe) static var handler: ((URLRequest) -> (Int, Data))?
+    nonisolated(unsafe) static var seen: [URLRequest] = []
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        var req = request
+        if req.httpBody == nil, let s = req.httpBodyStream {
+            s.open(); var d = Data(); var buf = [UInt8](repeating: 0, count: 4096)
+            while s.hasBytesAvailable { let n = s.read(&buf, maxLength: buf.count); if n <= 0 { break }; d.append(buf, count: n) }
+            s.close(); req.httpBody = d
+        }
+        MockProtocol.seen.append(req)
+        let (status, data) = MockProtocol.handler!(req)
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: req.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@MainActor
+final class KroosKitTests: XCTestCase {
+    private func session() -> URLSession {
+        let c = URLSessionConfiguration.ephemeral
+        c.protocolClasses = [MockProtocol.self]
+        return URLSession(configuration: c)
+    }
+    private func jwt(exp: TimeInterval) -> String {
+        let p = try! JSONSerialization.data(withJSONObject: ["exp": exp]).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        return "eyJhbGciOiJIUzI1NiJ9.\(p).sig"
+    }
+
+    func testTokenExpiry() {
+        let exp = Date().timeIntervalSince1970 + 1800
+        XCTAssertEqual(KroosToken.expiry(of: jwt(exp: exp))!.timeIntervalSince1970, exp, accuracy: 1)
+        XCTAssertNil(KroosToken.expiry(of: "nope"))
+    }
+
+    func testSendsAppHeaderTokenAndKeepsConversation() async {
+        MockProtocol.seen = []
+        MockProtocol.handler = { _ in (200, #"{"answer":"Your plan is **Pro**.","conversationId":"conv_1","turnId":"turn_1","citations":[]}"#.data(using: .utf8)!) }
+        let tok = jwt(exp: Date().timeIntervalSince1970 + 3000)
+        let chat = KroosChat(publishableKey: "kroos_pk_test", appId: "ios:com.Example.App", session: session()) { tok }
+        let r = await chat.send("Which plan am I on?")
+        XCTAssertEqual(r?.text, "Your plan is **Pro**.")
+        _ = await chat.send("And when does it renew?")
+        XCTAssertEqual(chat.messages.count, 4)
+        let first = MockProtocol.seen[0]
+        XCTAssertEqual(first.value(forHTTPHeaderField: "X-Kroos-App"), "ios:com.example.app")
+        let b0 = try! JSONSerialization.jsonObject(with: first.httpBody!) as! [String: Any]
+        XCTAssertEqual(b0["userToken"] as? String, tok)
+        XCTAssertNil(b0["conversationId"])
+        let b1 = try! JSONSerialization.jsonObject(with: MockProtocol.seen[1].httpBody!) as! [String: Any]
+        XCTAssertEqual(b1["conversationId"] as? String, "conv_1")
+    }
+
+    func testRefreshesTokenOnceOn401() async {
+        MockProtocol.seen = []
+        var calls = 0
+        MockProtocol.handler = { _ in
+            calls += 1
+            return calls == 1
+                ? (401, #"{"error":{"code":"auth.enduser_token_invalid","message":"expired"}}"#.data(using: .utf8)!)
+                : (200, #"{"answer":"ok","conversationId":"c","turnId":"t"}"#.data(using: .utf8)!)
+        }
+        let chat = KroosChat(publishableKey: "kroos_pk_test", appId: "ios:a.b", session: session()) { "eyJ.e30.x" }
+        let r = await chat.send("hi")
+        XCTAssertEqual(r?.text, "ok")
+        XCTAssertEqual(MockProtocol.seen.count, 2)
+    }
+
+    func testErrorsSurface() async {
+        MockProtocol.handler = { _ in (403, #"{"error":{"code":"auth.origin_not_allowed","message":"This app isn't allowed."}}"#.data(using: .utf8)!) }
+        let chat = KroosChat(publishableKey: "kroos_pk_test", appId: "ios:a.b", session: session())
+        let r = await chat.send("hi")
+        XCTAssertNil(r)
+        XCTAssertEqual(chat.lastError, "This app isn't allowed.")
+    }
+}
