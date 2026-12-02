@@ -3,7 +3,7 @@
 The Kroos AI Chatbot for iOS 15+ and macOS 12+.
 
 1. In the Kroos console, add `app:ios:<your bundle id>` to the allowed origins.
-2. Add the package in Xcode (File → Add Package Dependencies) and import `KroosKit`.
+2. In Xcode, choose File → Add Package Dependencies, enter `https://github.com/kroosAI/kroos-ios`, and import `KroosKit`.
 
 ```swift
 import KroosKit
