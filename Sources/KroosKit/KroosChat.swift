@@ -39,6 +39,9 @@ public final class KroosChat: ObservableObject {
     private let tokenProvider: (@Sendable () async -> String?)?
     private let session: URLSession
     private var conversationId: String?
+    /// The screen the person is on, in your words (e.g. "Order details"). Set it as they move around your app
+    /// so Kroos can answer about what they're looking at. Sent with each message; never personal data.
+    public var screen: String?
     private var token: String?
 
     public init(publishableKey: String,
@@ -100,10 +103,13 @@ public final class KroosChat: ObservableObject {
         req.timeoutInterval = 60
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(appId, forHTTPHeaderField: "X-Kroos-App")
-        req.setValue("KroosKit/0.1.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("KroosKit/0.2.0", forHTTPHeaderField: "User-Agent")
         var body: [String: Any] = ["pk": publishableKey, "message": text]
         if let conversationId { body["conversationId"] = conversationId }
         if let userToken { body["userToken"] = userToken }
+        var context: [String: Any] = ["tz": TimeZone.current.identifier]
+        if let screen, !screen.isEmpty { context["screen"] = String(screen.prefix(80)) }
+        body["context"] = context
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await session.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0

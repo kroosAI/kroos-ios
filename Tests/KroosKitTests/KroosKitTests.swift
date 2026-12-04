@@ -45,6 +45,7 @@ final class KroosKitTests: XCTestCase {
         MockProtocol.handler = { _ in (200, #"{"answer":"Your plan is **Pro**.","conversationId":"conv_1","turnId":"turn_1","citations":[]}"#.data(using: .utf8)!) }
         let tok = jwt(exp: Date().timeIntervalSince1970 + 3000)
         let chat = KroosChat(publishableKey: "kroos_pk_test", appId: "ios:com.Example.App", session: session()) { tok }
+        chat.screen = "Billing"
         let r = await chat.send("Which plan am I on?")
         XCTAssertEqual(r?.text, "Your plan is **Pro**.")
         _ = await chat.send("And when does it renew?")
@@ -54,6 +55,7 @@ final class KroosKitTests: XCTestCase {
         let b0 = try! JSONSerialization.jsonObject(with: first.httpBody!) as! [String: Any]
         XCTAssertEqual(b0["userToken"] as? String, tok)
         XCTAssertNil(b0["conversationId"])
+        XCTAssertEqual((b0["context"] as? [String: Any])?["screen"] as? String, "Billing")
         let b1 = try! JSONSerialization.jsonObject(with: MockProtocol.seen[1].httpBody!) as! [String: Any]
         XCTAssertEqual(b1["conversationId"] as? String, "conv_1")
     }
