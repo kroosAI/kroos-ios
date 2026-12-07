@@ -60,6 +60,28 @@ final class KroosKitTests: XCTestCase {
         XCTAssertEqual(b1["conversationId"] as? String, "conv_1")
     }
 
+    func testAnotherPersonStartsAFreshConversation() async {
+        MockProtocol.seen = []
+        MockProtocol.handler = { _ in (200, #"{"answer":"ok","conversationId":"conv_a","turnId":"t"}"#.data(using: .utf8)!) }
+        final class Who: @unchecked Sendable { var sub: String? = "user-a" }
+        let who = Who()
+        let tok: @Sendable () async -> String? = {
+            guard let s = who.sub else { return nil }
+            let p = try! JSONSerialization.data(withJSONObject: ["sub": s, "exp": Date().timeIntervalSince1970 + 30]).base64EncodedString().replacingOccurrences(of: "=", with: "")
+            return "eyJhbGciOiJIUzI1NiJ9.\(p).sig"
+        }
+        let chat = KroosChat(publishableKey: "kroos_pk_test", appId: "ios:a.b", session: session(), tokenProvider: tok)
+        _ = await chat.send("my orders?")
+        let first = await tok()
+        XCTAssertEqual(KroosToken.subject(of: first), "user-a")
+        who.sub = nil // signed out
+        _ = await chat.send("hello")
+        XCTAssertEqual(chat.messages.count, 2, "the signed-in person's messages are gone")
+        let b1 = try! JSONSerialization.jsonObject(with: MockProtocol.seen[1].httpBody!) as! [String: Any]
+        XCTAssertNil(b1["conversationId"], "a fresh conversation")
+        XCTAssertNil(b1["userToken"])
+    }
+
     func testRefreshesTokenOnceOn401() async {
         MockProtocol.seen = []
         var calls = 0

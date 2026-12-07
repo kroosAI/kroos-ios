@@ -39,6 +39,8 @@ public final class KroosChat: ObservableObject {
     private let tokenProvider: (@Sendable () async -> String?)?
     private let session: URLSession
     private var conversationId: String?
+    /// Who the current conversation belongs to (the token's `sub`; nil when nobody was signed in).
+    private var conversationSub: String?
     /// The screen the person is on, in your words (e.g. "Order details"). Set it as they move around your app
     /// so Kroos can answer about what they're looking at. Sent with each message; never personal data.
     public var screen: String?
@@ -57,10 +59,12 @@ public final class KroosChat: ObservableObject {
         self.tokenProvider = tokenProvider
     }
 
-    /// Start over (call after sign-in or sign-out).
+    /// Start over. Optional: when your `tokenProvider` returns a token for a different person (or none after
+    /// sign-out), the next `send` starts a fresh conversation on its own, so nobody sees someone else's chat.
     public func reset() {
         messages = []
         conversationId = nil
+        conversationSub = nil
         token = nil
         lastError = nil
     }
@@ -70,6 +74,12 @@ public final class KroosChat: ObservableObject {
     public func send(_ text: String) async -> KroosMessage? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isSending else { return nil }
+        // Signing in keeps the conversation (it becomes the signed-in person's); signing out or another person
+        // signing in starts a fresh one.
+        if conversationId != nil, conversationSub != nil {
+            let who = KroosToken.subject(of: await currentToken(force: false))
+            if who != conversationSub { messages = []; conversationId = nil; conversationSub = nil }
+        }
         messages.append(KroosMessage(id: UUID().uuidString, role: .user, text: trimmed, citations: []))
         isSending = true
         lastError = nil
@@ -103,7 +113,7 @@ public final class KroosChat: ObservableObject {
         req.timeoutInterval = 60
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(appId, forHTTPHeaderField: "X-Kroos-App")
-        req.setValue("KroosKit/0.2.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("KroosKit/0.2.1", forHTTPHeaderField: "User-Agent")
         var body: [String: Any] = ["pk": publishableKey, "message": text]
         if let conversationId { body["conversationId"] = conversationId }
         if let userToken { body["userToken"] = userToken }
@@ -123,6 +133,7 @@ public final class KroosChat: ObservableObject {
         }
         let r = try JSONDecoder().decode(ChatReply.self, from: data)
         conversationId = r.conversationId
+        conversationSub = KroosToken.subject(of: userToken)
         return KroosMessage(id: r.turnId, role: .assistant, text: r.answer, citations: r.citations ?? [])
     }
 
@@ -136,6 +147,19 @@ public final class KroosChat: ObservableObject {
 
 /// Helpers for end-user tokens returned by your backend.
 public enum KroosToken {
+    /// The `sub` of a JWT, without verifying it: used only to notice that the signed-in person changed.
+    public static func subject(of jwt: String?) -> String? {
+        guard let jwt, let obj = claims(jwt) else { return nil }
+        return obj["sub"] as? String
+    }
+    static func claims(_ jwt: String) -> [String: Any]? {
+        let parts = jwt.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var b64 = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let data = Data(base64Encoded: b64) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
     /// The `exp` of a JWT, without verifying it (only your backend and Kroos verify tokens).
     public static func expiry(of jwt: String) -> Date? {
         let parts = jwt.split(separator: ".")
