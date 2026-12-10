@@ -104,4 +104,42 @@ final class KroosKitTests: XCTestCase {
         XCTAssertNil(r)
         XCTAssertEqual(chat.lastError, "This app isn't allowed.")
     }
+
+    func testCardsConfirmationsAndEmployeeFace() async {
+        MockProtocol.seen = []
+        MockProtocol.handler = { req in
+            if req.url!.path.hasPrefix("/api/public/v1/actions/") { return (200, #"{"status":"done","summary":"Cancel booking B1","result":"Cancelled."}"#.data(using: .utf8)!) }
+            return (200, #"{"answer":"Tap Confirm.","conversationId":"c1","conversationKey":"k1","turnId":"t1","face":"employee","dataCards":[{"title":"Booking B1","rows":[{"label":"When","value":"Dec 12"}]}],"confirmations":[{"id":"act_1","title":"Cancel booking B1","details":[{"label":"Booking","value":"B1"}],"expiresAt":"2030-01-01T00:00:00Z"}]}"#.data(using: .utf8)!)
+        }
+        let chat = KroosChat(publishableKey: "kroos_pk_test", appId: "ios:a.b", session: session()) { "eyJ.e30.x" }
+        let r = await chat.send("cancel my booking")!
+        XCTAssertEqual(r.face, "employee")
+        XCTAssertEqual(r.cards.first?.rows.first?.value, "Dec 12")
+        XCTAssertEqual(r.confirmations.first?.id, "act_1")
+        _ = await chat.send("thanks")
+        let b1 = try! JSONSerialization.jsonObject(with: MockProtocol.seen[1].httpBody!) as! [String: Any]
+        XCTAssertEqual(b1["conversationKey"] as? String, "k1")
+        let done = await chat.decide(r.confirmations[0], confirm: true)
+        XCTAssertTrue(done!.text.hasPrefix("Done: Cancel booking B1."))
+        let act = MockProtocol.seen.last!
+        XCTAssertEqual(act.url!.path, "/api/public/v1/actions/act_1")
+        XCTAssertEqual((try! JSONSerialization.jsonObject(with: act.httpBody!) as! [String: Any])["confirm"] as? Bool, true)
+        XCTAssertTrue(chat.messages.allSatisfy { $0.confirmations.isEmpty }, "the card goes once decided")
+    }
+
+    func testInboxNoticesOnlyWhenSignedIn() async {
+        MockProtocol.seen = []
+        MockProtocol.handler = { _ in (200, #"{"messages":[{"id":"msg_1","text":"Your booking was approved.","url":"https://biz.example/b/1","label":"View"}]}"#.data(using: .utf8)!) }
+        let anon = KroosChat(publishableKey: "kroos_pk_test", appId: "ios:a.b", session: session())
+        let none = await anon.checkInbox()
+        XCTAssertEqual(none, 0)
+        XCTAssertTrue(MockProtocol.seen.isEmpty, "no request without a signed-in person")
+        let chat = KroosChat(publishableKey: "kroos_pk_test", appId: "ios:a.b", session: session()) { "eyJ.e30.x" }
+        let got = await chat.checkInbox()
+        XCTAssertEqual(got, 1)
+        XCTAssertTrue(chat.messages[0].isNotice)
+        XCTAssertEqual(chat.messages[0].link?.absoluteString, "https://biz.example/b/1")
+        await chat.setNotices(false)
+        XCTAssertEqual(MockProtocol.seen.last!.url!.path, "/api/public/v1/notices")
+    }
 }
